@@ -1,6 +1,7 @@
 ﻿using Azure;
 using Azure.ResourceManager.Compute;
 using Azure.ResourceManager.EventHubs;
+using Azure.ResourceManager.Network;
 using Azure.ResourceManager.Sql;
 using Azure.ResourceManager.Storage;
 using WorkshopLabManager.Helpers;
@@ -20,12 +21,13 @@ namespace WorkshopLabManager.Managers
 		{
 			var attendee = attendeeName == null ? null : new AttendeeInfo(attendeeName);
 
-			var virtualMachineCount = await GetVirtualMachineCount(attendee);
+			var attendeeVmNames = await GetAttendeeVmNames(attendee);
 			var sqlDatabaseServers = await GetSqlDatabaseServers(attendee);
 			var eventHubNamespaces = await GetEventHubNamespaces(attendee);
 			var storageAccounts = await GetStorageAccounts(attendee);
+			var vmEnvironmentCount = attendeeVmNames.Length;
 
-			var totalDeletes = virtualMachineCount + sqlDatabaseServers.Length + eventHubNamespaces.Length + storageAccounts.Length;
+			var totalDeletes = vmEnvironmentCount + sqlDatabaseServers.Length + eventHubNamespaces.Length + storageAccounts.Length;
 			if (totalDeletes == 0)
 			{
 				ConsoleHelper.WriteLine("Nothing to delete.");
@@ -33,14 +35,14 @@ namespace WorkshopLabManager.Managers
 			}
 
 			ConsoleHelper.WriteLine();
-			ConsoleHelper.WriteLine($"Resources to delete ({totalDeletes}):");
-			ConsoleHelper.WriteLine($" - Virtual machines:      {virtualMachineCount,3}");
-			ConsoleHelper.WriteLine($" - SQL database servers:  {sqlDatabaseServers.Length,3}");
-			ConsoleHelper.WriteLine($" - Event hub namespaces:  {eventHubNamespaces.Length,3}");
-			ConsoleHelper.WriteLine($" - Storage accounts:      {storageAccounts.Length,3}");
+			ConsoleHelper.WriteLine($"Deletion targets ({totalDeletes}):");
+			ConsoleHelper.WriteLine($" - VMs/Bastion environments:  {vmEnvironmentCount,3}");
+			ConsoleHelper.WriteLine($" - SQL database servers:      {sqlDatabaseServers.Length,3}");
+			ConsoleHelper.WriteLine($" - Event hub namespaces:      {eventHubNamespaces.Length,3}");
+			ConsoleHelper.WriteLine($" - Storage accounts:          {storageAccounts.Length,3}");
 			ConsoleHelper.WriteLine();
 
-			if (!ConsoleHelper.ConfirmYesNo($"Are you sure you want to delete {totalDeletes} resource(s)"))
+			if (!ConsoleHelper.ConfirmYesNo($"Are you sure you want to delete all {totalDeletes} deletion target(s)"))
 			{
 				return;
 			}
@@ -53,44 +55,18 @@ namespace WorkshopLabManager.Managers
 			var options = new ParallelOptions { MaxDegreeOfParallelism = MaxDop };
 			var started = DateTime.Now;
 
-			var virtualMachineTask = default(Task);
-			if (attendee != null)
-			{
-				var vmName = VirtualMachineHelper.GetVmName(attendee);
-				if (!VirtualMachineHelper.IsAttendeeVm(vmName))
-				{
-					virtualMachineTask = Task.CompletedTask;
-				}
-				else
-				{
-					virtualMachineTask = VirtualMachineHelper.DeleteVirtualMachine(vmName, Interlocked.Increment(ref operationCounter), CancellationToken.None);
-				}
-			}
-			else
-			{
-				var attendeeVmNames = new List<string>();
-				await foreach (var vm in Program.Context.TargetResourceGroup.GetVirtualMachines().GetAllAsync())
-				{
-					if (VirtualMachineHelper.IsAttendeeVm(vm.Data.Name))
-					{
-						attendeeVmNames.Add(vm.Data.Name);
-					}
-				}
-
-				var pmOptions = new ParallelOptions { MaxDegreeOfParallelism = MaxDop };
-				virtualMachineTask = Parallel.ForEachAsync(attendeeVmNames, pmOptions, async (vmName, _ct) =>
+			var virtualMachineTask = Parallel.ForEachAsync(attendeeVmNames, options, async (vmName, ct) =>
 				{
 					var current = Interlocked.Increment(ref operationCounter);
 					try
 					{
-						await VirtualMachineHelper.DeleteVirtualMachine(vmName, current, CancellationToken.None);
+						await VirtualMachineHelper.DeleteVirtualMachine(vmName, current, ct);
 					}
 					catch (Exception ex)
 					{
-						ConsoleHelper.WriteLine($"{current,3}: Error deleting VM {vmName}: {ex.Message}", ConsoleColor.Red);
+						ConsoleHelper.WriteLine($"{current,3}: Error deleting VM/Bastion environment {vmName}: {ex.Message}", ConsoleColor.Red);
 					}
 				});
-			}
 
 			var sqlDatabaseTask = Parallel.ForEachAsync(sqlDatabaseServers, options, async (sqlDatabaseServer, cancellationToken) =>
 			{
@@ -149,22 +125,73 @@ namespace WorkshopLabManager.Managers
 
 			var elapsed = DateTime.Now.Subtract(started);
 			ConsoleHelper.WriteLine();
-			ConsoleHelper.WriteLine($"Deleted {totalDeletes} resource(s) in {elapsed}");
+			ConsoleHelper.WriteLine($"Processed {totalDeletes} deletion target(s) in {elapsed}");
 		}
 
-		private static async Task<int> GetVirtualMachineCount(AttendeeInfo attendee)
+		//private static async Task<int> GetVirtualMachineCount(AttendeeInfo attendee)
+		//{
+		//	var vmCount = 0;
+		//	await foreach (var vm in Program.Context.TargetResourceGroup.GetVirtualMachines().GetAllAsync())
+		//	{
+		//		var vmName = vm.Data.Name;
+		//		if (VirtualMachineHelper.IsAttendeeVm(vmName) && (attendee == null || vmName == VirtualMachineHelper.GetVmName(attendee)))
+		//		{
+		//			vmCount++;
+		//		}
+		//	}
+
+		//	return vmCount;
+		//}
+
+		private static async Task<string[]> GetAttendeeVmNames(AttendeeInfo attendee)
 		{
-			var vmCount = 0;
-			await foreach (var vm in Program.Context.TargetResourceGroup.GetVirtualMachines().GetAllAsync())
+			var resourceGroup = Program.Context.TargetResourceGroup;
+			var names = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+			var targetVmName = attendee == null ? null : VirtualMachineHelper.GetVmName(attendee);
+
+			void AddVmName(string vmName)
 			{
-				var vmName = vm.Data.Name;
-				if (VirtualMachineHelper.IsAttendeeVm(vmName) && (attendee == null || vmName == VirtualMachineHelper.GetVmName(attendee)))
+				if (VirtualMachineHelper.IsAttendeeVm(vmName) &&
+					(targetVmName == null || string.Equals(vmName, targetVmName, StringComparison.OrdinalIgnoreCase)))
 				{
-					vmCount++;
+					names.Add(vmName);
 				}
 			}
 
-			return vmCount;
+			// Discover existing attendee VMs.
+			await foreach (var vm in resourceGroup.GetVirtualMachines().GetAllAsync())
+			{
+				AddVmName(vm.Data.Name);
+			}
+
+			// Discover Bastion hosts, including orphaned hosts.
+			await foreach (var bastion in resourceGroup.GetBastionHosts().GetAllAsync())
+			{
+				var name = bastion.Data.Name;
+				var suffix = BastionHelper.BastionNameSuffix;
+
+				if (name.EndsWith(suffix, StringComparison.OrdinalIgnoreCase))
+				{
+					AddVmName(name[..^suffix.Length]);
+				}
+			}
+
+			// Discover orphaned Bastion public IP addresses.
+			await foreach (var pip in resourceGroup.GetPublicIPAddresses().GetAllAsync())
+			{
+				var name = pip.Data.Name;
+				var suffix = BastionHelper.PublicIpNameSuffix;
+
+				if (name.EndsWith(suffix, StringComparison.OrdinalIgnoreCase))
+				{
+					AddVmName(name[..^suffix.Length]);
+				}
+			}
+
+			var result = new string[names.Count];
+			names.CopyTo(result);
+
+			return result;
 		}
 
 		private static async Task<SqlServerResource[]> GetSqlDatabaseServers(AttendeeInfo attendee)

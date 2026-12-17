@@ -294,6 +294,9 @@ namespace WorkshopLabManager.Helpers
 
 			var resourceGroup = Program.Context.TargetResourceGroup;
 
+			// -------- Delete optional Bastion infrastructure --------
+			await BastionHelper.DeleteBastionResourcesAsync(vmName, counter, ct);
+
 			// -------- Resolve VM (no CT overloads on GetAsync(name) in your SDK) --------
 			var vm = default(VirtualMachineResource);
 			try

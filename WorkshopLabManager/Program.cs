@@ -1,12 +1,12 @@
 ﻿using Azure.Identity;
 using Azure.ResourceManager;
 using Azure.ResourceManager.Resources;
-using WorkshopLabManager.Helpers;
-using WorkshopLabManager.Managers;
 using System;
 using System.IO;
 using System.Linq;
 using System.Threading.Tasks;
+using WorkshopLabManager.Helpers;
+using WorkshopLabManager.Managers;
 
 namespace WorkshopLabManager
 {
@@ -38,6 +38,7 @@ namespace WorkshopLabManager
 				ConsoleHelper.WriteLine($"  A = Show attendee list");
 				ConsoleHelper.WriteLine($"  L = List all attendee resources");
 				ConsoleHelper.WriteLine($"  C = Create attendee resources");
+				ConsoleHelper.WriteLine($"  B = Enable Bastion for an attendee");
 				ConsoleHelper.WriteLine($"  D = Delete attendee resources");
 				ConsoleHelper.WriteLine($"  E = Email attendees");
 				ConsoleHelper.WriteLine($"  P = Publish source VM and replicate to target region(s)");
@@ -67,6 +68,10 @@ namespace WorkshopLabManager
 
 					case "C":
 						await ResourceCreationManager.CreateResources(attendeeName);
+						break;
+
+					case "B":
+						await BastionManager.EnableBastionForAttendee(attendeeName);
 						break;
 
 					case "D":
@@ -154,7 +159,8 @@ namespace WorkshopLabManager
 				attendees,
 				subscriptionData,
 				sourceResourceGroup,
-				targetResourceGroup
+				targetResourceGroup,
+				credential
 			);
 		}
 
